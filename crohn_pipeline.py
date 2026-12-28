@@ -56,7 +56,9 @@ def fetch_gwas_snps(trait: str = "Crohn's disease", max_snps: int = 100) -> List
     snps: List[str] = []
     seen = set()
     page = 0
-    size = 500  # API maximum; 501 is rejected with HTTP 400
+    # 500 is the API maximum but EBI is slow at that size; 100 balances
+    # pagination overhead with response latency and survives the 60s timeout.
+    size = 100
 
     while len(snps) < max_snps:
         resp = requests.get(
@@ -111,17 +113,58 @@ def download_1000g_data(chrom: str, outdir: str) -> str:
 # 3. Run PCA using PLINK 2.0
 # ----------------------------------------------------------------------
 def run_plink_pca(vcf_path: str, outdir: str, chrom: str) -> str:
+    """Run two-step LD-pruned PCA with PLINK 2.0.
+
+    Step 1 --indep-pairwise 200kb 1 0.2 --maf 0.01 → chr{chrom}_prune.prune.in
+    Step 2 --extract prune.in --maf 0.01 --pca 10 → chr{chrom}_pca.eigenvec
+
+    PCA assumes independent markers; running it on all variants (as the
+    v1.0 code did) biases the top components toward high-LD regions such
+    as the MHC. Pruning brings r^2 between retained variants below 0.2.
+    """
     prefix = os.path.join(outdir, f"chr{chrom}_pca")
     out_eigenvec = prefix + ".eigenvec"
     if os.path.exists(out_eigenvec):
         print(f"PCA output already exists: {out_eigenvec}")
         return out_eigenvec
 
-    cmd = ["plink2", "--vcf", vcf_path, "--pca", "10", "--out", prefix]
+    prune_prefix = os.path.join(outdir, f"chr{chrom}_prune")
+    prune_cmd = [
+        "plink2",
+        "--vcf",
+        vcf_path,
+        "--maf",
+        "0.01",
+        "--indep-pairwise",
+        "200kb",
+        "1",
+        "0.2",
+        "--out",
+        prune_prefix,
+    ]
     try:
-        subprocess.run(cmd, check=True)
+        subprocess.run(prune_cmd, check=True)
     except subprocess.CalledProcessError as e:
-        print(f"PLINK 2.0 error: {e}", file=sys.stderr)
+        print(f"PLINK 2.0 LD-pruning error: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    pca_cmd = [
+        "plink2",
+        "--vcf",
+        vcf_path,
+        "--extract",
+        prune_prefix + ".prune.in",
+        "--maf",
+        "0.01",
+        "--pca",
+        "10",
+        "--out",
+        prefix,
+    ]
+    try:
+        subprocess.run(pca_cmd, check=True)
+    except subprocess.CalledProcessError as e:
+        print(f"PLINK 2.0 PCA error: {e}", file=sys.stderr)
         sys.exit(1)
     return out_eigenvec
 

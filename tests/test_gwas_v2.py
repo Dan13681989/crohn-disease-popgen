@@ -23,7 +23,7 @@ def test_fetch_gwas_snps_parses_v2_associations(monkeypatch):
                 {"snp_allele": [{"rs_id": "rs2066845", "effect_allele": "G"}]},
             ]
         },
-        "page": {"size": 500, "totalElements": 3, "totalPages": 1, "number": 0},
+        "page": {"size": 100, "totalElements": 3, "totalPages": 1, "number": 0},
     }
     seen = {}
 
@@ -38,3 +38,4 @@ def test_fetch_gwas_snps_parses_v2_associations(monkeypatch):
 
     assert snps == ["rs2066844", "rs2066845"]
     assert seen["efo_id"] == "MONDO_0005011"
+    assert seen["size"] == 100
