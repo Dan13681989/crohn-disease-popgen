@@ -1,37 +1,38 @@
-.PHONY: all install plink run test dashboard clean
+PYTHON ?= python3
 
-all: install plink run test dashboard
+.PHONY: all install plink run lint format test dashboard clean
+
+# Fast default: install + lint + test. No network, no long-running server.
+all: install lint test
 
 install:
-	@echo "📦 Installing Python dependencies..."
-	pip3 install -r requirements.txt
+	$(PYTHON) -m pip install --upgrade pip
+	$(PYTHON) -m pip install -r requirements-dev.txt
 
 plink:
-	@echo "⚙️  Installing PLINK 2.0..."
 	@if ! command -v plink2 >/dev/null 2>&1; then \
-		cd ~/Downloads && \
-		curl -LO 
-https://s3.amazonaws.com/plink2-assets/plink2_mac_20250129.zip && \
-		unzip -o plink2_mac_20250129.zip && \
-		(sudo mv plink2 /usr/local/bin/ 2>/dev/null || (mkdir -p 
-~/bin && mv plink2 ~/bin/ && export PATH="$$HOME/bin:$$PATH" && echo 
-'export PATH="$$HOME/bin:$$PATH"' >> ~/.zshrc)); \
+		curl -LO https://s3.amazonaws.com/plink2-assets/plink2_mac_20250129.zip && \
+		unzip -o plink2_mac_20250129.zip -d /tmp && \
+		(sudo mv /tmp/plink2 /usr/local/bin/ 2>/dev/null \
+			|| (mkdir -p ~/bin && mv /tmp/plink2 ~/bin/)); \
 	fi
-	@plink2 --version || echo "PLINK 2.0 installed (restart terminal 
-if path not loaded)."
+	@plink2 --version || echo "PLINK installed. Restart terminal if PATH not loaded."
 
 run:
-	@echo "🚀 Running pipeline on chromosome 22..."
-	python3 crohn_pipeline.py --chrom 22 --outdir ./output
+	$(PYTHON) crohn_pipeline.py --chrom 22 --outdir ./output
+
+lint:
+	$(PYTHON) -m flake8 . --count --max-complexity=10 --statistics
+	$(PYTHON) -m black --check .
+
+format:
+	$(PYTHON) -m black .
 
 test:
-	@echo "🧪 Running tests..."
-	pytest tests/
+	$(PYTHON) -m pytest tests/ --cov=. --cov-report=term-missing
 
 dashboard:
-	@echo "🌐 Launching Streamlit dashboard..."
-	streamlit run app.py
+	$(PYTHON) -m streamlit run app.py
 
 clean:
-	@echo "🧹 Cleaning output files..."
-	rm -rf output/ *.pyc __pycache__/ .pytest_cache/
+	rm -rf output/ __pycache__/ .pytest_cache/ .coverage htmlcov/ coverage.xml
