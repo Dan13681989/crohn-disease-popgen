@@ -1,53 +1,85 @@
 #!/usr/bin/env python3
-"""
-Crohn's Disease Population Genetics Pipeline
+"""Crohn's Disease Population Genetics Pipeline.
+
 Fetches GWAS SNPs, downloads 1000 Genomes data, runs PCA, and plots results.
 """
 
-import os
-import sys
 import argparse
+import os
 import subprocess
-import requests
-import pandas as pd
+import sys
+from typing import List
+
 import matplotlib.pyplot as plt
-from typing import List, Optional
+import pandas as pd
+import requests
+
+# GWAS Catalog REST API v2.  The legacy v1 API (/gwas/rest/api/...) was
+# retired in August 2026 and now answers HTTP 410 Gone.
+# Crohn disease was EFO_0000384 in v1; the Catalog now annotates it with
+# MONDO_0005011.
+GWAS_API = "https://www.ebi.ac.uk/gwas/rest/api/v2"
+TRAIT_TO_EFO = {
+    "crohn's disease": "MONDO_0005011",
+    "crohn disease": "MONDO_0005011",
+}
+
 
 # ----------------------------------------------------------------------
 # 1. Fetch Crohn's-associated SNPs from GWAS Catalog
 # ----------------------------------------------------------------------
-def fetch_gwas_snps(trait: str = "Crohn's disease") -> List[str]:
-    """Query the GWAS Catalog REST API for SNP IDs associated with Crohn's disease."""
-    efo_map = {"crohn's disease": "EFO_0000384"}
-    efo = efo_map.get(trait.lower(), "EFO_0000384")
-    url = f"https://www.ebi.ac.uk/gwas/rest/api/associations?efoId={efo}&size=500"
-    
-    try:
-        resp = requests.get(url, timeout=30)
+def _resolve_efo_id(trait: str) -> str:
+    """Map a free-text trait name to a GWAS Catalog EFO/MONDO id."""
+    key = trait.strip().lower()
+    if key in TRAIT_TO_EFO:
+        return TRAIT_TO_EFO[key]
+
+    resp = requests.get(
+        f"{GWAS_API}/efo-traits",
+        params={"efo_trait": trait},
+        timeout=30,
+    )
+    resp.raise_for_status()
+    traits = resp.json().get("_embedded", {}).get("efo_traits", [])
+    if not traits:
+        raise ValueError(f"No GWAS Catalog trait matches {trait!r}")
+    return traits[0]["efo_id"]
+
+
+def fetch_gwas_snps(trait: str = "Crohn's disease", max_snps: int = 100) -> List[str]:
+    """Return rsIDs associated with ``trait`` from the GWAS Catalog API v2.
+
+    Paginates ``/v2/associations?efo_id=...`` (the API caps ``size`` at
+    500) and reads each association's rsID from its ``snp_allele`` list.
+    """
+    efo_id = _resolve_efo_id(trait)
+    snps: List[str] = []
+    seen = set()
+    page = 0
+    size = 500  # API maximum; 501 is rejected with HTTP 400
+
+    while len(snps) < max_snps:
+        resp = requests.get(
+            f"{GWAS_API}/associations",
+            params={"efo_id": efo_id, "size": size, "page": page},
+            timeout=60,
+        )
         resp.raise_for_status()
-        data = resp.json()
-        snps = []
-        for assoc in data.get("_embedded", {}).get("associations", []):
-            for risk in assoc.get("riskFactors", []):
-                for variant in risk.get("variants", []):
-                    rsid = variant.get("variantId")
-                    if rsid and rsid.startswith("rs"):
-                        snps.append(rsid)
-        seen = set()
-        unique = []
-        for s in snps:
-            if s not in seen:
-                seen.add(s)
-                unique.append(s)
-        if unique:
-            return unique[:100]
-        else:
-            # Fallback if API returns empty
-            return ["22:37480017"]   # known Crohn's SNP on chr22
-    except Exception as e:
-        print(f"Error fetching GWAS SNPs: {e}", file=sys.stderr)
-        # Fallback to a known Crohn's SNP
-        return ["22:37480017"]
+        body = resp.json()
+        for assoc in body.get("_embedded", {}).get("associations", []):
+            for allele in assoc.get("snp_allele", []):
+                rsid = allele.get("rs_id")
+                if rsid and rsid.startswith("rs") and rsid not in seen:
+                    seen.add(rsid)
+                    snps.append(rsid)
+
+        paging = body.get("page", {})
+        if page >= paging.get("totalPages", 1) - 1:
+            break
+        page += 1
+
+    return snps[:max_snps]
+
 
 # ----------------------------------------------------------------------
 # 2. Download 1000 Genomes phase3 VCF for a chromosome
@@ -55,20 +87,25 @@ def fetch_gwas_snps(trait: str = "Crohn's disease") -> List[str]:
 def download_1000g_data(chrom: str, outdir: str) -> str:
     chrom = chrom.lstrip("chr")
     base_url = "ftp://ftp.1000genomes.ebi.ac.uk/vol1/ftp/release/20130502/"
-    vcf_file = f"ALL.chr{chrom}.phase3_shapeit2_mvncall_integrated_v5b.20130502.genotypes.vcf.gz"
+    vcf_file = (
+        f"ALL.chr{chrom}.phase3_shapeit2_mvncall_integrated_v5b."
+        "20130502.genotypes.vcf.gz"
+    )
     vcf_path = os.path.join(outdir, vcf_file)
     if os.path.exists(vcf_path) and os.path.exists(vcf_path + ".tbi"):
         print(f"VCF already exists: {vcf_path}")
         return vcf_path
+
     url = base_url + vcf_file
     print(f"Downloading {url} ...")
     try:
         subprocess.run(["wget", "-P", outdir, url], check=True)
         subprocess.run(["wget", "-P", outdir, url + ".tbi"], check=True)
-    except:
+    except Exception:
         subprocess.run(["curl", "-o", vcf_path, url], check=True)
         subprocess.run(["curl", "-o", vcf_path + ".tbi", url + ".tbi"], check=True)
     return vcf_path
+
 
 # ----------------------------------------------------------------------
 # 3. Run PCA using PLINK 2.0
@@ -79,6 +116,7 @@ def run_plink_pca(vcf_path: str, outdir: str, chrom: str) -> str:
     if os.path.exists(out_eigenvec):
         print(f"PCA output already exists: {out_eigenvec}")
         return out_eigenvec
+
     cmd = ["plink2", "--vcf", vcf_path, "--pca", "10", "--out", prefix]
     try:
         subprocess.run(cmd, check=True)
@@ -86,6 +124,7 @@ def run_plink_pca(vcf_path: str, outdir: str, chrom: str) -> str:
         print(f"PLINK 2.0 error: {e}", file=sys.stderr)
         sys.exit(1)
     return out_eigenvec
+
 
 # ----------------------------------------------------------------------
 # 4. Plot PCA with population labels
@@ -95,22 +134,25 @@ def plot_pca(eigenvec_path: str, outdir: str):
     ncols = len(df_pca.columns)
     base_cols = ["FID", "IID"]
     pc_cols = [f"PC{i}" for i in range(1, ncols - 1)]
-    col_names = base_cols + pc_cols
-    df_pca.columns = col_names
+    df_pca.columns = base_cols + pc_cols
 
-    pop_url = "ftp://ftp.1000genomes.ebi.ac.uk/vol1/ftp/release/20130502/integrated_call_samples_v3.20130502.ALL.panel"
+    pop_url = (
+        "ftp://ftp.1000genomes.ebi.ac.uk/vol1/ftp/release/20130502/"
+        "integrated_call_samples_v3.20130502.ALL.panel"
+    )
     pop_file = os.path.join(outdir, "integrated_call_samples_v3.20130502.ALL.panel")
     if not os.path.exists(pop_file):
         try:
             subprocess.run(["wget", "-P", outdir, pop_url], check=True)
-        except:
+        except Exception:
             subprocess.run(["curl", "-o", pop_file, pop_url], check=True)
+
     try:
         df_pop = pd.read_csv(pop_file, sep="\t", header=0)
         if len(df_pop.columns) > 4:
             df_pop = df_pop.iloc[:, :4]
         df_pop.columns = ["sample", "pop", "super_pop", "gender"]
-    except:
+    except Exception:
         df_pop = pd.read_csv(pop_file, sep="\t", header=None)
         df_pop = df_pop.iloc[:, :4]
         df_pop.columns = ["sample", "pop", "super_pop", "gender"]
@@ -120,7 +162,7 @@ def plot_pca(eigenvec_path: str, outdir: str):
     pops = df_merged["super_pop"].unique()
     if len(pops) == 0:
         print("Warning: No super_pop labels found.")
-        ax.scatter(df_merged["PC1"], df_merged["PC2"], alpha=0.7, s=20, color='gray')
+        ax.scatter(df_merged["PC1"], df_merged["PC2"], alpha=0.7, s=20, color="gray")
     else:
         for pop in pops:
             subset = df_merged[df_merged["super_pop"] == pop]
@@ -134,14 +176,18 @@ def plot_pca(eigenvec_path: str, outdir: str):
     plt.savefig(out_png, dpi=150, bbox_inches="tight")
     print(f"PCA plot saved to {out_png}")
 
+
 # ----------------------------------------------------------------------
 # 5. Main
 # ----------------------------------------------------------------------
 def main():
-    parser = argparse.ArgumentParser(description="Crohn's disease population genetics pipeline")
+    parser = argparse.ArgumentParser(
+        description="Crohn's disease population genetics pipeline"
+    )
     parser.add_argument("--chrom", type=str, default="22", help="Chromosome to analyze")
     parser.add_argument("--outdir", type=str, default="./", help="Output directory")
     args = parser.parse_args()
+
     chrom = args.chrom
     outdir = args.outdir
     os.makedirs(outdir, exist_ok=True)
@@ -163,6 +209,7 @@ def main():
     plot_pca(eigenvec_path, outdir)
 
     print("Pipeline complete! All outputs are in:", outdir)
+
 
 if __name__ == "__main__":
     main()

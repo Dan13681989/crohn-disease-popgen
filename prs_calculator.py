@@ -11,21 +11,24 @@ DEFAULT_WEIGHTS = {
     "22:37480017": 0.35,
 }
 
+
 def open_vcf(vcf_path):
     """Open VCF, decompressing if gzipped (detect by magic bytes or .gz)."""
     # Check if it's gzipped by reading first two bytes
     with open(vcf_path, "rb") as f:
         magic = f.read(2)
-    if magic == b'\x1f\x8b':
+    if magic == b"\x1f\x8b":
         return gzip.open(vcf_path, "rt")
     else:
         return open(vcf_path, "r")
+
 
 def load_weights(snp_list: List[str]) -> Dict[str, float]:
     weights = {}
     for snp in snp_list:
         weights[snp] = DEFAULT_WEIGHTS.get(snp, 0.1)
     return weights
+
 
 def parse_vcf_rsid(vcf_path: str, snp_list: List[str]) -> Dict[str, Tuple[int, int]]:
     genotypes = {}
@@ -51,9 +54,10 @@ def parse_vcf_rsid(vcf_path: str, snp_list: List[str]) -> Dict[str, Tuple[int, i
                 continue
             try:
                 genotypes[rsid] = (int(a1), int(a2))
-            except:
+            except Exception:
                 continue
     return genotypes
+
 
 def calculate_prs_from_vcf(vcf_path: str, snp_list: List[str]) -> float:
     weights = load_weights(snp_list)
@@ -87,7 +91,7 @@ def calculate_prs_from_vcf(vcf_path: str, snp_list: List[str]) -> float:
                     try:
                         alleles = (int(a1), int(a2))
                         total += weights.get(key, 0.0) * (alleles[0] + alleles[1])
-                    except:
+                    except Exception:
                         continue
 
     if rs_snps:
@@ -97,8 +101,10 @@ def calculate_prs_from_vcf(vcf_path: str, snp_list: List[str]) -> float:
 
     return total
 
+
 if __name__ == "__main__":
     import argparse
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--vcf", required=True)
     parser.add_argument("--snp-list", required=True)
